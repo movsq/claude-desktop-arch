@@ -203,10 +203,11 @@ do, `10` when a newer release exists, `11` when the `PKGBUILD` is current
 but the installed package is behind it, `12` when the newest published
 version is older than the `PKGBUILD`'s — with the index verified and
 unexpired, most likely upstream withdrawing a release — or `13` when it
-would have said `0` or `12` but the index has expired or its `Valid-Until`
-will not parse, so that verdict cannot be trusted. `check-update.sh` raises a notification for `12` and `13`
-too. A plain `./update.sh` refuses to move
-the `PKGBUILD` backwards in that case; name the version to do it anyway.
+would have said `0` or `12` but cannot vouch for it: the index has expired,
+its `Valid-Until` will not parse, or `--no-verify` skipped the signature
+check. `check-update.sh` raises a notification for `12` and `13` too. A plain
+`./update.sh` refuses to move the `PKGBUILD` backwards in the `12` case; name
+the version to do it anyway.
 
 The trust chain matches what `apt` itself does:
 
@@ -216,9 +217,14 @@ The trust chain matches what `apt` itself does:
    Debian repository may sign it in is accepted: inline `InRelease`, or
    detached `Release` plus `Release.gpg`. Anthropic published `InRelease` at
    least until 22 November 2026 (the last successful run) and had switched to
-   the detached pair by 7 December, so the script tries `InRelease` first and
-   falls back. The `Date:` in the new `Release` (4 December) only says when the
-   index was last regenerated, not when the format changed.
+   the detached pair by 7 December. Like `apt`, the script takes `InRelease`
+   whenever it is served (HTTP 404 or 410 means it is not; any other error is
+   fatal) and the detached pair otherwise, so an old `InRelease` left on the
+   server would win over a newer `Release` until its `Valid-Until` passes.
+   The detached pair takes two requests, and an index regenerated between
+   them gives a signature that does not match, so a failed check fetches both
+   once more before giving up.
+
    `gpgv` accepts a signature from any key in its keyring, so the downloaded
    key file must hold exactly one primary key, and `gpgv`'s `VALIDSIG` status
    must name the pinned key as the signer's primary key. Checking only the
@@ -236,7 +242,9 @@ The trust chain matches what `apt` itself does:
    and turns "up to date" and "older than the `PKGBUILD`" into exit `13`, which
    the notifier shows. A missing `Valid-Until` means no expiry, as in `apt`.
 2. Each `main/binary-*/Packages` index is verified against the SHA256 that the
-   signed index lists for it.
+   signed index lists for it. When the index sets `Acquire-By-Hash: yes`, the
+   file is fetched from `by-hash/SHA256/<that hash>`, so a plain path caught
+   mid-update cannot fail the check; the plain path is the fallback.
 3. The per-architecture `.deb` SHA256 values written into the PKGBUILD are read
    from those verified indexes.
 

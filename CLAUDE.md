@@ -29,7 +29,8 @@ sudo pacman -U claude-desktop-bin-<pkgver>-<pkgrel>-x86_64.pkg.tar.zst
 ./update.sh --check             # report only; exit 0 current, 10 new release, 11 PKGBUILD current
                                 #   but installed package behind or absent, 12 published is older
                                 #   than the PKGBUILD (withdrawn release), 13 would be 0 or 12 but
-                                #   the index has expired or its Valid-Until will not parse
+                                #   the index cannot vouch for it (expired, unparsable Valid-Until,
+                                #   or --no-verify)
 ./update.sh --no-verify         # skip the OpenPGP check
 
 makepkg --printsrcinfo > .SRCINFO   # REQUIRED after any PKGBUILD edit
@@ -113,8 +114,8 @@ each `Packages` index against the SHA256 that the index signs for it, and takes 
 checksums from there — so the PKGBUILD's checksums are signed without downloading the `.deb`.
 
 It reads either signing form, inline `InRelease` or detached `Release` + `Release.gpg`, trying
-`InRelease` first. Upstream switched to the detached pair between 22 November and 7 December
-2026, which 404'd the `InRelease`-only fetch. Whichever form it gets, everything is parsed from
+`InRelease` first and falling back only on a 404 or 410. Upstream switched to the detached pair
+between 22 November and 7 December 2026, which 404'd the `InRelease`-only fetch. Whichever form it gets, everything is parsed from
 signed text only — `gpgv --output` for `InRelease` (a clearsigned file can carry unsigned lines
 that `gpgv` still passes), the downloaded `Release` for the detached form (its signature covers
 it whole). Keep it that way.

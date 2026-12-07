@@ -107,12 +107,12 @@ case $rc in
       body="${out}"$'\n\n'"cd ${PWD} && ./install.sh" ;;
   12) title='Claude Desktop: upstream withdrew a release'
       body="${out}"$'\n\n'"To follow it back: cd ${PWD} && ./update.sh <version> && ./install.sh" ;;
-  # Not an error but a verdict update.sh cannot stand behind: the signed index
-  # has passed its Valid-Until, or that will not parse, so "up to date" (or
-  # "older than the PKGBUILD") may only mean an old copy is being served. Shown rather than dropped, so a
-  # stale or replayed index cannot keep this quiet. Rate-limited like the rest.
+  # update.sh could not vouch for "up to date" or "older than the PKGBUILD":
+  # the index has expired, or its Valid-Until will not parse, so it may be an
+  # old copy. Shown rather than dropped, so a stale or replayed index cannot
+  # keep the notifier quiet.
   13) title='Claude Desktop: update check unreliable'
-      body="${out}" ;;
+      body="${out}"$'\n\n'"To check again later: cd ${PWD} && ./update.sh --check" ;;
   0)  exit 0 ;;
   # Errors stay quiet: the usual cause is the network being down, which the
   # pacman run that triggered this will have complained about already. The
