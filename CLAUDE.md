@@ -28,7 +28,8 @@ sudo pacman -U claude-desktop-bin-<pkgver>-<pkgrel>-x86_64.pkg.tar.zst
 ./update.sh 3.1623.0            # pin a version
 ./update.sh --check             # report only; exit 0 current, 10 new release, 11 PKGBUILD current
                                 #   but installed package behind or absent, 12 published is older
-                                #   than the PKGBUILD (withdrawn release)
+                                #   than the PKGBUILD (withdrawn release), 13 would be 0 or 12 but
+                                #   the index has expired or its Valid-Until will not parse
 ./update.sh --no-verify         # skip the OpenPGP check
 
 makepkg --printsrcinfo > .SRCINFO   # REQUIRED after any PKGBUILD edit
@@ -106,10 +107,25 @@ noise (PIE/RELRO/unstripped), the setuid `chrome-sandbox`, and dlopen false posi
 
 ## Version bumps
 
-`update.sh` verifies Anthropic's signed `InRelease` against a pinned fingerprint (one primary
+`update.sh` verifies Anthropic's signed release index against a pinned fingerprint (one primary
 key in the key file, and `VALIDSIG` must name it: `gpgv` alone trusts every key it is given), verifies
-each `Packages` index against the SHA256 that `InRelease` signs for it, and takes the `.deb`
+each `Packages` index against the SHA256 that the index signs for it, and takes the `.deb`
 checksums from there — so the PKGBUILD's checksums are signed without downloading the `.deb`.
+
+It reads either signing form, inline `InRelease` or detached `Release` + `Release.gpg`, trying
+`InRelease` first. Upstream switched to the detached pair between 22 November and 7 December
+2026, which 404'd the `InRelease`-only fetch. Whichever form it gets, everything is parsed from
+signed text only — `gpgv --output` for `InRelease` (a clearsigned file can carry unsigned lines
+that `gpgv` still passes), the downloaded `Release` for the detached form (its signature covers
+it whole). Keep it that way.
+
+The index's `Valid-Until` is enforced asymmetrically, and the asymmetry is the point: an
+expired or unparsable one is **fatal** before the PKGBUILD is rewritten, and **never an error**
+under `--check`. `--check` feeds `check-update.sh`, which drops errors and exit 0 without a
+notification, so dying there — or attaching a warning to exit 0 — would make the notifier go
+quiet exactly when its answer is least reliable. Instead `--check` prints a warning line and
+turns the verdicts a stale index cannot vouch for, "up to date" and "older than the PKGBUILD",
+into **exit 13**, which `check-update.sh` shows. A missing `Valid-Until` means no expiry, as in apt.
 
 It rewrites `pkgver=`, `sha256sums_x86_64=` and `sha256sums_aarch64=` with `sed` anchored to
 those exact line prefixes, and resets `pkgrel=1` only when the version actually changed.

@@ -200,26 +200,43 @@ repository's own package index, which it verifies first.
 `--check` prints one line comparing what upstream publishes against the
 `PKGBUILD` and the installed package, and exits `0` when there is nothing to
 do, `10` when a newer release exists, `11` when the `PKGBUILD` is current
-but the installed package is behind it, or `12` when the newest published
+but the installed package is behind it, `12` when the newest published
 version is older than the `PKGBUILD`'s — with the index verified and
-unexpired, most likely upstream withdrawing a release. `check-update.sh`
-raises a notification for `12` too. A plain `./update.sh` refuses to move
+unexpired, most likely upstream withdrawing a release — or `13` when it
+would have said `0` or `12` but the index has expired or its `Valid-Until`
+will not parse, so that verdict cannot be trusted. `check-update.sh` raises a notification for `12` and `13`
+too. A plain `./update.sh` refuses to move
 the `PKGBUILD` backwards in that case; name the version to do it anyway.
 
 The trust chain matches what `apt` itself does:
 
-1. `dists/stable/InRelease` is verified with `gpgv` against Anthropic's release
-   key, pinned to fingerprint `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`.
+1. The signed release index under `dists/stable/` is verified with `gpgv`
+   against Anthropic's release key, pinned to fingerprint
+   `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`. Either of the two forms a
+   Debian repository may sign it in is accepted: inline `InRelease`, or
+   detached `Release` plus `Release.gpg`. Anthropic published `InRelease` at
+   least until 22 November 2026 (the last successful run) and had switched to
+   the detached pair by 7 December, so the script tries `InRelease` first and
+   falls back. The `Date:` in the new `Release` (4 December) only says when the
+   index was last regenerated, not when the format changed.
    `gpgv` accepts a signature from any key in its keyring, so the downloaded
    key file must hold exactly one primary key, and `gpgv`'s `VALIDSIG` status
    must name the pinned key as the signer's primary key. Checking only the
    file's first fingerprint would let a second key appended to it sign.
-   Everything after that reads only the signed text `gpgv` writes out, never
-   the file itself, which can carry unsigned lines around the signature, and
-   the index is refused once its signed `Valid-Until` has passed, so a mirror
-   cannot replay an old one to hide newer releases.
+   Everything after that reads only signed text: for `InRelease`, what `gpgv`
+   writes out, never the file itself, which can carry unsigned lines around
+   the signature that `gpgv` still passes; for the detached form, `Release`
+   as downloaded, since its signature covers it whole.
+
+   The signed `Valid-Until` is honoured, so a mirror cannot replay an old index
+   to hide newer releases — but asymmetrically. An expired or unparsable one
+   aborts a `PKGBUILD` rewrite. Under `--check` it never becomes an error,
+   because the update notifier drops errors silently and an expired index would
+   then switch it off without a word: `--check` prints a warning line instead,
+   and turns "up to date" and "older than the `PKGBUILD`" into exit `13`, which
+   the notifier shows. A missing `Valid-Until` means no expiry, as in `apt`.
 2. Each `main/binary-*/Packages` index is verified against the SHA256 that the
-   signed `InRelease` lists for it.
+   signed index lists for it.
 3. The per-architecture `.deb` SHA256 values written into the PKGBUILD are read
    from those verified indexes.
 

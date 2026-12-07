@@ -3,10 +3,11 @@
 # repository, taking the .deb checksums from the repository's own index rather
 # than from a local download.
 #
-# The index is trusted only after its signature is checked: InRelease is
-# verified against the pinned Anthropic release key and refused once its
-# Valid-Until has passed, the Packages files are verified against the SHA256
-# listed in InRelease, and the .deb checksums that land in the PKGBUILD come
+# The index is trusted only after its signature is checked: the signed release
+# index -- InRelease, or Release with its detached Release.gpg -- is verified
+# against the pinned Anthropic release key, only its signed text is parsed,
+# and its Valid-Until is honoured; the Packages files are verified against the
+# SHA256 listed in it, and the .deb checksums that land in the PKGBUILD come
 # from there.
 #
 #   ./update.sh              bump to the newest version
@@ -16,8 +17,10 @@
 #
 # --check exits 0 when there is nothing to do, 10 when upstream has published
 # a version newer than the PKGBUILD, 11 when the PKGBUILD is current but the
-# installed package is behind it, and 12 when the newest published version is
-# older than the PKGBUILD's. Any other non-zero exit is an error.
+# installed package is behind it, 12 when the newest published version is
+# older than the PKGBUILD's, and 13 when it would have said 0 or 12 but the
+# index has expired or its Valid-Until will not parse, so that verdict cannot
+# be trusted. Any other non-zero exit is an error.
 
 set -euo pipefail
 
@@ -36,7 +39,9 @@ for arg in "$@"; do
   case "$arg" in
     --no-verify) verify=0 ;;
     --check) check=1 ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    # The header comment up to its first non-comment line, rather than a fixed
+    # line range that silently truncates the moment the header grows.
+    -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) want="$arg" ;;
   esac
@@ -55,12 +60,51 @@ trap 'rm -rf "$tmp"' EXIT
 
 fetch() { curl -fsSL "$1" -o "$2" || die "download failed: $1"; }
 
+# Same, but "upstream does not publish this" is an answer rather than an error.
+# curl reports HTTP errors as exit 22 and transport failures (DNS, connection
+# refused, timeout) as other codes; only the former can be an answer, so the
+# latter still dies, naming the URL that actually failed rather than the next
+# one tried. curl's own message is held back until it turns out to matter, so
+# the expected 404 stays quiet. A 5xx is exit 22 too and so also falls back,
+# which is harmless: the fallback is signed and announced just the same.
+try_fetch() {
+  local rc=0 err
+  err=$(curl -fsSL "$1" -o "$2" 2>&1) || rc=$?
+  (( rc == 0 )) && return 0
+  (( rc == 22 )) || die "download failed: $1${err:+ ($err)}"
+  return 1
+}
+
 # True when version $1 sorts strictly after $2.
 newer() { [[ $1 != "$2" && $(printf '%s\n' "$1" "$2" | sort -V | tail -n1) == "$1" ]]; }
 
 # --- signed repository index -------------------------------------------------
 
-fetch "${APT}/dists/stable/InRelease" "$tmp/InRelease"
+# A Debian repository signs its release index either inline as InRelease or
+# detached as Release plus Release.gpg. Anthropic published InRelease at least
+# until 22 November 2026, and by 7 December had switched to the detached pair;
+# apt reads whichever is there and so does this, InRelease first. Which one was
+# used is said out loud, so that a later failure cannot be read as the only
+# thing that went wrong when the first form was missing too.
+#
+# Either way $tmp/Release ends up holding the text everything below parses:
+# for the detached form the download itself, which its signature covers whole;
+# for InRelease what gpgv extracts from inside the signature.
+sig=''
+if try_fetch "${APT}/dists/stable/InRelease" "$tmp/InRelease"; then
+  form=InRelease
+  say "==> inline InRelease index"
+else
+  form=Release
+  say "==> no InRelease; falling back to detached Release + Release.gpg"
+  fetch "${APT}/dists/stable/Release" "$tmp/Release"
+  sig="$tmp/Release.gpg"
+  fetch "${APT}/dists/stable/Release.gpg" "$sig"
+fi
+
+# Set when the index's freshness cannot be established: fatal before the
+# PKGBUILD is rewritten, reported instead under --check (see below).
+stale=''
 
 if (( verify )); then
   command -v gpg >/dev/null || die "gpg not found (install gnupg, or pass --no-verify)"
@@ -78,29 +122,52 @@ if (( verify )); then
     || die "signing key fingerprint mismatch: got ${got_fpr:-none}, expected $KEY_FPR"
 
   gpg --dearmor < "$tmp/key.asc" > "$tmp/keyring.gpg"
-  # Everything below reads gpgv's output, the signed text alone: a clearsigned
-  # file can carry unsigned lines around the signature, and parsing the file
-  # itself would read those too.
-  status=$(gpgv --status-fd 1 --keyring "$tmp/keyring.gpg" --output "$tmp/Release" \
-             "$tmp/InRelease" 2>/dev/null) \
-    || die "InRelease signature verification failed"
+  # Everything below reads signed text alone: a clearsigned file can carry
+  # unsigned lines around the signature, gpgv still passes it, and parsing the
+  # file itself would read those too. For InRelease that means gpgv's --output;
+  # a detached signature covers Release whole, so it is read as fetched.
+  if [[ -n $sig ]]; then
+    status=$(gpgv --status-fd 1 --keyring "$tmp/keyring.gpg" "$sig" "$tmp/Release" 2>/dev/null) \
+      || die "${form} signature verification failed"
+  else
+    status=$(gpgv --status-fd 1 --keyring "$tmp/keyring.gpg" --output "$tmp/Release" \
+               "$tmp/InRelease" 2>/dev/null) \
+      || die "${form} signature verification failed"
+  fi
   # VALIDSIG's last field is the fingerprint of the signing key's primary key.
   awk -v want="$KEY_FPR" '$2 == "VALIDSIG" && $NF == want { ok = 1 } END { exit !ok }' \
       <<<"$status" \
-    || die "InRelease is not signed by the pinned key $KEY_FPR"
-  say "==> InRelease signature OK (${KEY_FPR})"
+    || die "${form} is not signed by the pinned key $KEY_FPR"
+  say "==> ${form} signature OK (${KEY_FPR})"
 
   # A validly signed but old index replayed by a mirror or proxy would hide
   # every release since, so honour the expiry Anthropic signs into it, as apt
-  # does. apt treats a missing Valid-Until as no expiry; so does this.
+  # does. apt treats a missing Valid-Until as no expiry; so does this. A value
+  # that will not parse is treated like a passed one, since either way the
+  # index's freshness cannot be established. LC_ALL=C because the index spells
+  # its month and day names in English whatever the local locale is.
+  #
+  # Before a PKGBUILD rewrite that is fatal. Under --check it must not be:
+  # check-update.sh drops errors without a notification, so dying here would
+  # make the notifier go quiet exactly when its answer is least reliable.
+  # --check reports it instead, and turns the verdicts a stale index cannot
+  # vouch for into exit 13.
   until=$(sed -n 's/^Valid-Until: //p' "$tmp/Release")
   if [[ -n $until ]]; then
-    until_s=$(date -d "$until" +%s 2>/dev/null) || die "cannot parse Valid-Until: $until"
-    (( until_s >= $(date +%s) )) || die "InRelease expired at $until; refusing a stale index"
+    if ! until_s=$(LC_ALL=C date -d "$until" +%s 2>/dev/null); then
+      stale="cannot parse the index's Valid-Until ($until)"
+    elif (( until_s < $(date +%s) )); then
+      stale="the index expired at $until"
+    fi
+  fi
+  if [[ -n $stale ]]; then
+    (( check )) || die "${stale}; refusing a stale index (--no-verify skips this check)"
+    say "==> WARNING: ${stale}"
   fi
 else
   say "==> skipping signature verification (--no-verify)"
-  cp "$tmp/InRelease" "$tmp/Release"
+  # Nothing is trusted under --no-verify; an InRelease is parsed as fetched.
+  [[ -n $sig ]] || cp "$tmp/InRelease" "$tmp/Release"
 fi
 
 # SHA256 the signed Release text claims for a file under its SHA256: section.
@@ -123,7 +190,7 @@ for debarch in amd64 arm64; do
 
   if (( verify )); then
     expected=$(index_sha "$rel")
-    [[ -n $expected ]] || die "InRelease does not list $rel"
+    [[ -n $expected ]] || die "${form} does not list $rel"
     actual=$(sha256sum "$tmp/Packages.$debarch" | cut -d' ' -f1)
     [[ $actual == "$expected" ]] || die "$rel checksum mismatch"
   fi
@@ -178,10 +245,22 @@ if (( check )); then
   installed=$(pacman -Q claude-desktop-bin 2>/dev/null | awk '{print $2}') || installed=''
   rel=$(awk -F= '$1 == "pkgrel" { print $2; exit }' PKGBUILD)
   echo "published ${version} | PKGBUILD ${current}-${rel} | installed ${installed:-none}"
+  # Right under the versions, which is what a notification shows first. Not
+  # && : an empty $stale would fail the list and errexit would end the script,
+  # turning the warning into the silence it exists to prevent.
+  if [[ -n $stale ]]; then
+    echo "warning: ${stale}, so this may not reflect the newest release"
+  fi
 
   # Older than the PKGBUILD: with the index verified and unexpired, the likely
-  # cause is upstream withdrawing a release, which is worth hearing about.
+  # cause is upstream withdrawing a release, which is worth hearing about. With
+  # an expired one, a stale copy explains it just as well, so it is not
+  # reported as a withdrawal.
   if newer "$current" "$version"; then
+    if [[ -n $stale ]]; then
+      echo "the index lists an older release than the PKGBUILD, and its freshness is unconfirmed"
+      exit 13
+    fi
     echo "the newest published release is older than the PKGBUILD"
     exit 12
   fi
@@ -194,6 +273,13 @@ if (( check )); then
   if [[ $installed != "${version}-${rel}" ]]; then
     echo "the PKGBUILD is current but the installed package is not"
     exit 11
+  fi
+  # 10 and 11 above already reach the notification, warning line included; a
+  # bare "up to date" (exit 0) would be dropped, and it is exactly the verdict
+  # a stale index cannot vouch for.
+  if [[ -n $stale ]]; then
+    echo "up to date as far as an index of unconfirmed freshness can tell"
+    exit 13
   fi
   echo "up to date"
   exit 0
