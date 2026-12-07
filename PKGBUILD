@@ -7,7 +7,7 @@
 
 pkgname=claude-desktop-bin
 _pkgname=claude-desktop
-pkgver=5.11492.5
+pkgver=18.35363.2
 pkgrel=1
 pkgdesc='Claude desktop app: Chat, Cowork and Claude Code in one window (official Anthropic build)'
 arch=('x86_64' 'aarch64')
@@ -124,8 +124,8 @@ noextract=("${_pkgname}-${pkgver}-amd64.deb" "${_pkgname}-${pkgver}-arm64.deb")
 sha256sums=('51dde82e033e475ec0326b91cb3fa7124898b07069a4c473cbee1bcc1df4a19c'
             '97dc3edd77a9643d1e5dc70fd463cdf82b4281372506df2242cc68a82c32ec4a')
 # Mirrors the SHA256 published in the repository's Packages index.
-sha256sums_x86_64=('b96208b207e450b740f7dbe304f6077fed80e7f3d37ddd545991c4e8201564cf')
-sha256sums_aarch64=('fe6cd8a70f96b96eb4e6b647300cfaee6aaff4ce133a0fbbe11c2cdb775f5a6a')
+sha256sums_x86_64=('524f1235f3d5b49bcd7351569def75c5744155d81db4f1c2d05c42e94f40ea40')
+sha256sums_aarch64=('78c94bee0a4a305dccc7eaef58f746c52f2d3db9631105e335d509a6973915c9')
 
 _debarch() {
   [[ $CARCH == aarch64 ]] && echo arm64 || echo amd64
